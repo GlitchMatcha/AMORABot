@@ -25,11 +25,17 @@ public final class SongMetadata {
 
     private static final Pattern NOISE_BRACKET = Pattern.compile(
             "\\s*[\\(\\[【「]([^\\)\\]】」]*?)(official|video|audio|lyric|lyrics|mv|m/v|visuali[sz]er|\\bhd\\b|4k|remaster|live|"
-                    + "color coded|performance|teaser|clip|dance practice|prod\\.|explicit|clean)([^\\)\\]】」]*)[\\)\\]】」]",
-            Pattern.CASE_INSENSITIVE);
+                    + "color coded|performance|teaser|clip|dance practice|prod\\.|explicit|clean|"
+                    + "\\beng(lish)?\\.? ?subs?\\b|\\bsubs?\\.? ?(español|espanol|eng(lish)?)\\b|subtitulad[oa]|\\bletra\\b|traducid[ao]|"
+                    + "traducci[oó]n|tradu[cç][aã]o|legendad[oa]|romanized|romaji|مترجمة)"
+                    + "([^\\)\\]】」]*)[\\)\\]】」]",
+            Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE);
     private static final Pattern TRAILING_NOISE = Pattern.compile(
-            "\\s+(official (music )?video|official audio|official mv|m/v|mv|lyric video|lyrics|visuali[sz]er)\\s*$",
-            Pattern.CASE_INSENSITIVE);
+            "\\s+(official (music )?video|official audio|official mv|m/v|mv|lyric video|lyrics|visuali[sz]er|letra|"
+                    + "eng sub|sub español|traducid[ao]|legendad[oa]|tradu[cç][aã]o|romanized|romaji|مترجمة)\\s*$",
+            Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE);
+    /** Upload tags like "[TikTok]" in front of a title or channel name. */
+    private static final Pattern LEADING_TAG = Pattern.compile("^[\\(\\[【]\\s*tik\\s?tok\\s*[\\)\\]】]\\s*", Pattern.CASE_INSENSITIVE);
     private static final Pattern QUOTED = Pattern.compile("[‘'\"“「『]([^’'\"”」』]{1,120})[’'\"”」』]");
     /** Splits "Artist - Title"; uploaders also use en dash (U+2013) and em dash (U+2014), written as escapes. */
     private static final Pattern DASH_SPLIT = Pattern.compile("\\s+[-\u2013\u2014]\\s+");
@@ -113,7 +119,7 @@ public final class SongMetadata {
     /** Strips video-noise like "(Official Music Video)" from a title. */
     public static String cleanTitle(String title) {
         if (title == null) return "";
-        String t = title.replaceAll("\\s+", " ").trim();
+        String t = LEADING_TAG.matcher(title.replaceAll("\\s+", " ").trim()).replaceFirst("");
         String previous;
         do {
             previous = t;
@@ -128,7 +134,7 @@ public final class SongMetadata {
     /** Strips channel suffixes like " - Topic" or "VEVO" from an artist/channel name. */
     public static String cleanArtist(String artist) {
         if (artist == null) return "";
-        String a = artist.replaceAll("\\s+", " ").trim();
+        String a = LEADING_TAG.matcher(artist.replaceAll("\\s+", " ").trim()).replaceFirst("");
         a = a.replaceAll("(?i)\\s*-\\s*topic$", "");
         a = a.replaceAll("VEVO$", "");
         a = a.replaceAll("(?i)\\s+(official( channel| youtube channel)?)$", "");
@@ -141,7 +147,7 @@ public final class SongMetadata {
      * Handles "Artist - Title", K-pop style "Artist 'Title' M/V" and topic-channel uploads.
      */
     public static DisplayMeta fromYouTube(String rawTitle, String channel) {
-        String title = rawTitle == null ? "" : rawTitle.replaceAll("\\s+", " ").trim();
+        String title = rawTitle == null ? "" : LEADING_TAG.matcher(rawTitle.replaceAll("\\s+", " ").trim()).replaceFirst("");
         String artist = cleanArtist(channel);
 
         String[] dash = DASH_SPLIT.split(title, 2);

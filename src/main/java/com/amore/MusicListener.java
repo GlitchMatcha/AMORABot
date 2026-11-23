@@ -380,9 +380,10 @@ public class MusicListener extends ListenerAdapter {
                 .setDescription("Every day the bot posts a song in " + daily + ". Vote on it, listen, and talk about it in the thread. "
                         + "You earn Sparks for joining in.")
                 .addField("Song of the Day",
-                        "Vote with 🔥, 🙂 or 💤. You can change your vote until the next song.\n"
+                        "Vote with 🔥, 🙂 or 💤, here or on the AMORA website. You can change your vote until the next song.\n"
                                 + "Hit **Listened** once a day for 1 Spark. It keeps your streak going (10 bonus Sparks every 7 days) "
                                 + "and adds the song to your vinyls.\n"
+                                + "Press 🔔 **Notify me** to get a ping when a new song drops (press it again to stop).\n"
                                 + "The first " + MusicService.THREAD_REWARD_SLOTS + " people to post a real opinion in the thread get "
                                 + MusicService.THREAD_REWARD_SPARKS + " Sparks each.\n"
                                 + "If a song you added gets picked, you earn Sparks and Curator Points based on the votes.", false)
@@ -501,6 +502,7 @@ public class MusicListener extends ListenerAdapter {
             switch (p[1]) {
                 case "vote" -> MusicService.handleVote(event, p[2], Integer.parseInt(p[3]));
                 case "listen" -> MusicService.handleListen(event, p[2]);
+                case "notify" -> MusicService.handleNotify(event);
                 case "who" -> MusicGames.handleWhoGuess(event, p[2], Integer.parseInt(p[3]));
                 case "sd" -> MusicGames.handleSongdleButton(event, p[2]);
                 case "hl" -> MusicGames.handleHigherLower(event, p[2], p[3].equals("hi"));

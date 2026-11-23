@@ -435,6 +435,54 @@ public final class MusicRepository {
         update("UPDATE song_suggestions SET tags = ? WHERE song_id = ?", tags, songId);
     }
 
+    /** A shown title/artist set from the web dashboard; null clears it so the raw title/artist show again. */
+    public record Rename(int songId, String title, String artist) {
+    }
+
+    /**
+     * Sets the shown title/artist of songs in one transaction and recomputes their dedupe keys from what is shown.
+     * Unknown song ids are skipped; returns the number of songs updated (0 if it was rolled back).
+     */
+    public int renameSongs(List<Rename> renames) {
+        List<Rename> found = new ArrayList<>();
+        List<String> keys = new ArrayList<>();
+        for (Rename r : renames) {
+            Song s = songById(r.songId());
+            if (s == null) continue;
+            found.add(r);
+            keys.add(SongMetadata.dedupeKey(r.title() == null ? s.title() : r.title(), r.artist() == null ? s.artist() : r.artist()));
+        }
+        if (found.isEmpty()) return 0;
+        Connection conn = db.ensureConnected();
+        try {
+            conn.setAutoCommit(false);
+            try (PreparedStatement ps = conn.prepareStatement(
+                    "UPDATE song_suggestions SET display_title = ?, display_artist = ?, dedupe_key = ? WHERE song_id = ?")) {
+                for (int i = 0; i < found.size(); i++) {
+                    Rename r = found.get(i);
+                    ps.setString(1, r.title());
+                    ps.setString(2, r.artist());
+                    ps.setString(3, keys.get(i));
+                    ps.setInt(4, r.songId());
+                    ps.addBatch();
+                }
+                int updated = 0;
+                for (int n : ps.executeBatch()) updated += Math.max(0, n);
+                conn.commit();
+                return updated;
+            } catch (SQLException e) {
+                conn.rollback();
+                e.printStackTrace();
+                return 0;
+            } finally {
+                conn.setAutoCommit(true);
+            }
+        } catch (SQLException e) {
+            e.printStackTrace();
+            return 0;
+        }
+    }
+
     public List<Song> songsAddedBy(String userId) {
         return songs("SELECT * FROM song_suggestions WHERE added_by = ? AND origin = 'member' AND is_active = 1 "
                 + "ORDER BY created_at DESC", userId);
@@ -521,6 +569,11 @@ public final class MusicRepository {
 
     public int countFeaturesOfSong(int songId) {
         return intQuery("SELECT COUNT(*) FROM song_features WHERE song_id = ?", songId);
+    }
+
+    /** Scheduled Songs of the Day posted so far (staff bonus drops have "-bonus-" keys and don't count). */
+    public int countScheduledFeatures() {
+        return intQuery("SELECT COUNT(*) FROM song_features WHERE feature_key NOT LIKE '%-bonus-%'");
     }
 
     // ================================================================ votes

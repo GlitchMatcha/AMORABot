@@ -10,6 +10,7 @@ import java.time.ZoneOffset;
 import java.time.ZonedDateTime;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.EnumSet;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -35,8 +36,11 @@ import net.dv8tion.jda.api.entities.emoji.Emoji;
 import net.dv8tion.jda.api.entities.emoji.EmojiUnion;
 import net.dv8tion.jda.api.events.interaction.component.ButtonInteractionEvent;
 import net.dv8tion.jda.api.events.message.react.MessageReactionAddEvent;
+import net.dv8tion.jda.api.exceptions.ErrorResponseException;
+import net.dv8tion.jda.api.exceptions.PermissionException;
 import net.dv8tion.jda.api.interactions.components.ActionRow;
 import net.dv8tion.jda.api.interactions.components.buttons.Button;
+import net.dv8tion.jda.api.requests.restaction.MessageCreateAction;
 import net.dv8tion.jda.api.utils.FileUpload;
 
 /** Daily Song of the Day: selection, voting, listening streaks, vinyls, sponsorships, thread rewards, recaps. */
@@ -52,6 +56,12 @@ public final class MusicService {
     static final String STREAK_ROLE_ID = env("MUSIC_STREAK_ROLE_ID");
     static final String STREAK_ELITE_ROLE_ID = env("MUSIC_STREAK_ELITE_ROLE_ID");
     static final int POST_HOUR_UTC = parseHour(System.getenv("DAILY_SONG_POST_HOUR_UTC"));
+    /** The public website (its {@code /music} page votes and marks listens too); no trailing slash. */
+    static final String SITE_URL = (env("AMORA_SITE_URL") == null ? "https://169-58-194-138.sslip.io" : env("AMORA_SITE_URL"))
+            .replaceAll("/+$", "");
+    /** bot_state key holding the id of the opt-in "📻 Radio Club" ping role. */
+    static final String PING_ROLE_STATE = "music_ping_role";
+    static final String PING_ROLE_NAME = "📻 Radio Club";
 
     static final int SPONSOR_COST = 150;
     static final long SPONSOR_COOLDOWN_MS = TimeUnit.DAYS.toMillis(7);
@@ -200,15 +210,22 @@ public final class MusicService {
         }
 
         String themeLabel = themed ? theme.label : null;
-        EmbedBuilder embed = dailyEmbed(song, themeLabel, sponsor, lockForToday);
+        int number = lockForToday ? repo().countScheduledFeatures() + 1 : 0;
+        EmbedBuilder embed = dailyEmbed(song, themeLabel, sponsor, number);
         String artwork = MusicArt.artworkUrl(song.link());
         if (artwork != null) embed.setImage(artwork);
 
+        Role radio = lockForToday ? radioRole(channel.getGuild()) : null; // bonus drops never ping
         Message message;
         try {
-            message = channel.sendMessageEmbeds(embed.build())
-                    .setComponents(dailyRows(key, song, new MusicRepository.Tally(0, 0, 0), false))
-                    .complete();
+            MessageCreateAction send = channel.sendMessageEmbeds(embed.build())
+                    .setComponents(dailyRows(key, song, new MusicRepository.Tally(0, 0, 0), false, radio != null));
+            if (radio != null) {
+                send = send.setContent(radio.getAsMention() + " 📻 A new song just dropped on AMORA Radio!")
+                        .setAllowedMentions(EnumSet.noneOf(Message.MentionType.class))
+                        .mentionRoles(radio.getId());
+            }
+            message = send.complete();
         } catch (Exception e) {
             System.out.println("❌ Failed to post daily song recommendation.");
             e.printStackTrace();
@@ -233,36 +250,38 @@ public final class MusicService {
         if (LOUNGE_CHANNEL_ID != null) {
             TextChannel lounge = jda.getTextChannelById(LOUNGE_CHANNEL_ID);
             if (lounge != null) {
-                lounge.sendMessage("Today's song is up in <#" + DAILY_CHANNEL_ID + ">: **" + posted.displayTitle()
+                lounge.sendMessage("📻 AMORA Radio: Today's song is up in <#" + DAILY_CHANNEL_ID + ">: **" + posted.displayTitle()
                         + "** by " + posted.displayArtist() + ". Go give it a listen!").queue();
             }
         }
         return true;
     }
 
+    /** {@code number} is the Song of the Day count including this one, or 0 for a staff bonus drop. */
     private static EmbedBuilder dailyEmbed(MusicRepository.Song song, String themeLabel, MusicRepository.Sponsor sponsor,
-                                           boolean scheduled) {
+                                           int number) {
         StringBuilder desc = new StringBuilder();
         if (themeLabel != null) desc.append("**").append(themeLabel).append("**\n\n");
         desc.append("**").append(song.displayTitle()).append("**\n")
                 .append("by ").append(song.displayArtist()).append("\n\n")
                 .append("Suggested by ").append(song.creditLine()).append("\n");
         if (sponsor != null) desc.append("Sponsored by <@").append(sponsor.userId()).append(">\n");
-        desc.append("\nVote below, and hit **Listened** once you've heard it to keep your streak going.");
+        desc.append("\nVote below or on the AMORA website, and hit **Listened** once you've heard it to keep your streak going.");
 
         EmbedBuilder eb = new EmbedBuilder()
                 .setColor(PINK)
-                .setTitle(scheduled ? "Song of the Day" : "Bonus Song")
+                .setTitle(number > 0 ? "📻 AMORA Radio · Song of the Day #" + number : "📻 AMORA Radio · Bonus Song")
                 .setDescription(desc.toString())
                 .addField("Source", song.source(), true)
                 .addField("Song ID", "#" + song.songId(), true)
-                .setFooter("AMORA Daily Recommendation • Voting closes when the next song drops", null);
+                .setFooter("AMORA Radio • Vote here or on the website • Voting closes when the next song drops", null);
         List<String> tags = SongMetadata.tagList(song.tags());
         if (!tags.isEmpty()) eb.addField("Tags", "`" + String.join("` `", tags) + "`", true);
         return eb;
     }
 
-    static List<ActionRow> dailyRows(String key, MusicRepository.Song song, MusicRepository.Tally t, boolean closed) {
+    /** Vote row + Listened / Open song / website link, and the Radio Club "Notify me" toggle when {@code notify}. */
+    static List<ActionRow> dailyRows(String key, MusicRepository.Song song, MusicRepository.Tally t, boolean closed, boolean notify) {
         ActionRow votes = ActionRow.of(
                 Button.secondary("music:vote:" + key + ":" + MusicRepository.VOTE_FIRE, String.valueOf(t.fire()))
                         .withEmoji(Emoji.fromUnicode("🔥")).withDisabled(closed),
@@ -270,10 +289,28 @@ public final class MusicService {
                         .withEmoji(Emoji.fromUnicode("🙂")).withDisabled(closed),
                 Button.secondary("music:vote:" + key + ":" + MusicRepository.VOTE_MEH, String.valueOf(t.meh()))
                         .withEmoji(Emoji.fromUnicode("💤")).withDisabled(closed));
-        ActionRow actions = ActionRow.of(
+        List<Button> actions = new ArrayList<>(List.of(
                 Button.success("music:listen:" + key, "Listened").withEmoji(Emoji.fromUnicode("🎧")).withDisabled(closed),
-                Button.link(song.link(), "Open song"));
-        return List.of(votes, actions);
+                Button.link(song.link(), "Open song"),
+                Button.link(SITE_URL + "/music#today", "Vote on the website")));
+        if (notify) actions.add(Button.secondary("music:notify", "Notify me").withEmoji(Emoji.fromUnicode("🔔")));
+        return List.of(votes, ActionRow.of(actions));
+    }
+
+    /** Scheduled drops are keyed by their date; staff bonus drops by "date-bonus-seconds". */
+    static boolean isScheduled(String featureKey) {
+        return !featureKey.contains("-bonus-");
+    }
+
+    /** Redraws a drop's buttons (vote counts, closed state) by channel + message id, so it works without an interaction. */
+    private static void refreshButtons(JDA jda, MusicRepository.Feature feature, MusicRepository.Song song,
+                                       MusicRepository.Tally tally, boolean closed) {
+        if (feature.channelId() == null || feature.messageId() == null) return;
+        TextChannel channel = jda.getTextChannelById(feature.channelId());
+        if (channel == null) return;
+        boolean notify = isScheduled(feature.featureKey()) && radioRole(channel.getGuild()) != null;
+        channel.editMessageComponentsById(feature.messageId(), dailyRows(feature.featureKey(), song, tally, closed, notify))
+                .queue(s -> {}, e -> {});
     }
 
     /** Weighted pick among the 25 least recently featured songs: well-rated and never-featured songs are favoured. */
@@ -301,46 +338,74 @@ public final class MusicService {
 
     // ================================================================ voting & listening
 
+    /** Outcome of a vote; {@code error} is set (and nothing changed) when the vote was refused. */
+    record VoteResult(String error, String message, MusicRepository.Tally tally) {
+    }
+
+    /** Outcome of a listen; {@code already} when this member had marked the drop before (nothing changed then). */
+    record ListenResult(String error, String message, boolean already, int streak, int best, int sparks) {
+    }
+
+    /** Outcome of a Radio Club change; {@code on} = the member has the role now. */
+    record NotifyResult(String error, String message, boolean on) {
+    }
+
+    /** A role created (or found) for the Radio Club. */
+    record PingRole(Role role, boolean created) {
+    }
+
     public static void handleVote(ButtonInteractionEvent event, String key, int vote) {
         event.deferReply(true).queue();
-        MusicRepository.Feature feature = repo().feature(key);
-        if (feature == null) {
-            event.getHook().sendMessage("  This song drop no longer exists.").queue();
-            return;
-        }
-        if (feature.settled()) {
-            event.getHook().sendMessage("  Voting on this drop has closed. Catch the next Song of the Day!").queue();
-            return;
-        }
-        MusicRepository.Song song = repo().songById(feature.songId());
-        if (song == null) {
-            event.getHook().sendMessage("  That song was removed from the pool.").queue();
-            return;
-        }
-        String userId = event.getUser().getId();
-        if (song.isMemberPick() && song.addedBy().equals(userId)) {
-            event.getHook().sendMessage("You added this one, so you can't vote on it.").queue();
-            return;
-        }
-        repo().upsertVote(key, userId, song.songId(), vote);
-        MusicRepository.Tally tally = repo().featureTally(key);
-        event.getMessage().editMessageComponents(dailyRows(key, song, tally, false)).queue(s -> {}, e -> {});
-        String label = vote == MusicRepository.VOTE_FIRE ? "loved it" : vote == MusicRepository.VOTE_LIKE ? "liked it" : "not for you";
-        event.getHook().sendMessage("Got it, " + label + ". You can change your vote until the next song.").queue();
+        VoteResult r = vote(event.getJDA(), key, event.getUser().getId(), vote);
+        event.getHook().sendMessage(r.error() != null ? r.error() : r.message()).queue();
     }
 
     public static void handleListen(ButtonInteractionEvent event, String key) {
         event.deferReply(true).queue();
+        ListenResult r = listen(event.getGuild(), key, event.getUser().getId());
+        event.getHook().sendMessage(r.error() != null ? r.error() : r.message()).queue();
+    }
+
+    /** The 🔔 button toggles the Radio Club role for whoever presses it. */
+    public static void handleNotify(ButtonInteractionEvent event) {
+        event.deferReply(true).queue();
+        Guild guild = event.getGuild();
+        String userId = event.getUser().getId();
+        WORKERS.execute(() -> {
+            NotifyResult r = setRadioClub(guild, userId, null);
+            event.getHook().sendMessage(r.error() != null ? r.error() : r.message()).queue();
+        });
+    }
+
+    /** A vote from the 🔥 / 🙂 / 💤 buttons or the website; redraws the drop's vote counts on success. */
+    static VoteResult vote(JDA jda, String key, String userId, int vote) {
+        if (vote != MusicRepository.VOTE_FIRE && vote != MusicRepository.VOTE_LIKE && vote != MusicRepository.VOTE_MEH) {
+            return new VoteResult("  That isn't a vote.", null, null);
+        }
+        MusicRepository.Feature feature = repo().feature(key);
+        if (feature == null) return new VoteResult("  This song drop no longer exists.", null, null);
+        if (feature.settled()) return new VoteResult("  Voting on this drop has closed. Catch the next Song of the Day!", null, null);
+        MusicRepository.Song song = repo().songById(feature.songId());
+        if (song == null) return new VoteResult("  That song was removed from the pool.", null, null);
+        if (song.isMemberPick() && song.addedBy().equals(userId)) {
+            return new VoteResult("You added this one, so you can't vote on it.", null, null);
+        }
+        repo().upsertVote(key, userId, song.songId(), vote);
+        MusicRepository.Tally tally = repo().featureTally(key);
+        refreshButtons(jda, feature, song, tally, false);
+        String label = vote == MusicRepository.VOTE_FIRE ? "loved it" : vote == MusicRepository.VOTE_LIKE ? "liked it" : "not for you";
+        return new VoteResult(null, "Got it, " + label + ". You can change your vote until the next song.", tally);
+    }
+
+    /** A listen from the 🎧 button or the website: streak, Sparks, vinyl and streak roles ({@code guild} may be null). */
+    static ListenResult listen(Guild guild, String key, String userId) {
         MusicRepository.Feature feature = repo().feature(key);
         if (feature == null || System.currentTimeMillis() - feature.postedAt() > FEATURE_LIFETIME_MS) {
-            event.getHook().sendMessage("  This drop has ended. Catch today's Song of the Day instead!").queue();
-            return;
+            return new ListenResult("  This drop has ended. Catch today's Song of the Day instead!", null, false, 0, 0, 0);
         }
-        String userId = event.getUser().getId();
         LocalDate today = todayUtc();
         if (!repo().recordListen(key, userId, today.toString())) {
-            event.getHook().sendMessage("You've already marked this one as listened.").queue();
-            return;
+            return new ListenResult(null, "You've already marked this one as listened.", true, 0, 0, 0);
         }
 
         MusicRepository.Stats stats = repo().stats(userId);
@@ -363,7 +428,7 @@ public final class MusicService {
         MusicRepository.Song song = repo().songById(feature.songId());
         String rarity = rarityOf(repo().songTally(feature.songId()));
 
-        if (newDay && event.getGuild() != null) grantStreakRoles(event.getGuild(), userId, streak);
+        if (newDay && guild != null) grantStreakRoles(guild, userId, streak);
 
         StringBuilder msg = new StringBuilder("Marked as listened (+" + sparks + " Spark" + (sparks == 1 ? "" : "s") + ").\n");
         msg.append("Streak: ").append(streak).append(" day").append(streak == 1 ? "" : "s").append(" (best ").append(best).append(")\n");
@@ -373,7 +438,50 @@ public final class MusicService {
                     : "Added **" + song.displayTitle() + "** (" + rarity + ") to your vinyls.").append("\n");
         }
         msg.append("-# /music vinyls to see your collection");
-        event.getHook().sendMessage(msg.toString()).queue();
+        return new ListenResult(null, msg.toString(), false, streak, best, sparks);
+    }
+
+    // ================================================================ radio club (ping role)
+
+    /** The Radio Club ping role, or null while bot_state music_ping_role isn't a role of this guild. */
+    static Role radioRole(Guild guild) {
+        if (guild == null) return null;
+        String id = db().getBotState(PING_ROLE_STATE);
+        if (id == null || !id.matches("\\d{17,20}")) return null;
+        return guild.getRoleById(id);
+    }
+
+    /** Gives ({@code on = true}), takes away ({@code false}) or toggles ({@code null}) the Radio Club role. Blocking. */
+    static NotifyResult setRadioClub(Guild guild, String userId, Boolean on) {
+        Role role = radioRole(guild);
+        if (role == null) return new NotifyResult("The Radio Club role isn't set up yet.", null, false);
+        Member member;
+        try {
+            member = guild.retrieveMemberById(userId).complete();
+        } catch (ErrorResponseException e) {
+            return new NotifyResult("You need to be in the AMORA server for that.", null, false);
+        }
+        boolean has = member.getRoles().contains(role);
+        boolean want = on == null ? !has : on;
+        if (want != has) {
+            try {
+                (want ? guild.addRoleToMember(member, role) : guild.removeRoleFromMember(member, role))
+                        .reason("AMORA Radio notifications").complete();
+            } catch (PermissionException | ErrorResponseException e) {
+                return new NotifyResult("AM0RA can't hand out the Radio Club role right now (it has to sit below AM0RA's own role).", null, has);
+            }
+        }
+        return new NotifyResult(null, want ? "You'll get a ping when a new song drops." : "No more pings from AMORA Radio.", want);
+    }
+
+    /** Returns the Radio Club role, creating it (mentionable, pink, no permissions) the first time. Blocking. */
+    static synchronized PingRole ensureRadioRole(Guild guild) {
+        Role existing = radioRole(guild);
+        if (existing != null) return new PingRole(existing, false);
+        Role role = guild.createRole().setName(PING_ROLE_NAME).setColor(PINK).setMentionable(true).setPermissions(0L)
+                .reason("AMORA Radio ping role").complete();
+        db().setBotState(PING_ROLE_STATE, role.getId());
+        return new PingRole(role, true);
     }
 
     private static void grantStreakRoles(Guild guild, String userId, int streak) {
@@ -419,14 +527,14 @@ public final class MusicService {
         for (MusicRepository.Feature f : repo().unsettledFeaturesBefore(postedBefore)) settle(jda, f);
     }
 
-    /** Closes voting, pays the curator, and posts the result in the song's thread. */
+    /** Closes voting and pays the curator; the result goes in the song's thread only if anyone voted. */
     private static void settle(JDA jda, MusicRepository.Feature feature) {
         if (!repo().markSettled(feature.featureKey())) return;
         MusicRepository.Song song = repo().songById(feature.songId());
         if (song == null) return;
 
         MusicRepository.Tally all = repo().featureTally(feature.featureKey());
-        StringBuilder result = new StringBuilder("Voting's closed for **" + song.displayTitle() + "**: "
+        StringBuilder result = new StringBuilder("📻 Results for **" + song.displayTitle() + "**: "
                 + all.fire() + " 🔥, " + all.like() + " 🙂, " + all.meh() + " 💤");
 
         if (song.isMemberPick()) {
@@ -439,14 +547,8 @@ public final class MusicService {
                     .append(" Sparks and ").append(points).append(" Curator Points for picking it.");
         }
 
-        if (feature.channelId() != null && feature.messageId() != null) {
-            TextChannel channel = jda.getTextChannelById(feature.channelId());
-            if (channel != null) {
-                channel.editMessageComponentsById(feature.messageId(), dailyRows(feature.featureKey(), song, all, true))
-                        .queue(s -> {}, e -> {});
-            }
-        }
-        if (feature.threadId() != null) {
+        refreshButtons(jda, feature, song, all, true);
+        if (all.total() > 0 && feature.threadId() != null) { // no sad "0 votes" posts
             ThreadChannel thread = jda.getThreadChannelById(feature.threadId());
             if (thread != null) thread.sendMessage(result.toString()).queue(s -> {}, e -> {});
         }

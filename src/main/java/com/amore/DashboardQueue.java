@@ -19,9 +19,11 @@ import net.dv8tion.jda.api.entities.Guild;
 import net.dv8tion.jda.api.entities.User;
 import net.dv8tion.jda.api.entities.Message;
 import net.dv8tion.jda.api.entities.MessageEmbed;
+import net.dv8tion.jda.api.entities.Role;
 import net.dv8tion.jda.api.entities.channel.middleman.GuildMessageChannel;
 import net.dv8tion.jda.api.entities.channel.middleman.MessageChannel;
 import net.dv8tion.jda.api.exceptions.ErrorResponseException;
+import net.dv8tion.jda.api.exceptions.PermissionException;
 import net.dv8tion.jda.api.utils.messages.MessageCreateData;
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -30,6 +32,7 @@ import org.json.JSONObject;
  * Runs actions queued by the AMORA web dashboard (table dashboard_queue) with the same code the slash commands and
  * buttons use. The dashboard checked the staff member's rank before queueing (only its own database role can insert
  * here); this class still validates every parameter. Pending rows older than 120 s expire and never run late.
+ * The amora_song_vote / _listen / _notify actions come from any logged-in guild member on the website (user_id).
  *
  * Also publishes bot_state "dashboard_status" every minute (heartbeat + the channel ids the dashboard links to).
  */
@@ -38,6 +41,8 @@ public final class DashboardQueue {
     static final String GUILD_ID = envOr("AMORA_GUILD_ID", "1469303876720001217");
     private static final int EXPIRE_SECONDS = 120;
     private static final Pattern SNOWFLAKE = Pattern.compile("\\d{17,20}");
+    /** Song of the Day keys: "2026-11-21" (scheduled) or "2026-11-21-bonus-<seconds>" (staff bonus drop). */
+    private static final Pattern FEATURE_KEY = Pattern.compile("\\d{4}-\\d{2}-\\d{2}(-bonus-\\d{1,13})?");
     private static final long STARTED_AT = System.currentTimeMillis();
 
     private static final ScheduledExecutorService EXECUTOR = Executors.newSingleThreadScheduledExecutor(r -> {
@@ -66,7 +71,7 @@ public final class DashboardQueue {
         }, 5, 1, TimeUnit.SECONDS);
         EXECUTOR.scheduleWithFixedDelay(() -> {
             try {
-                publishStatus();
+                publishStatus(jda);
             } catch (Throwable t) {
                 System.out.println("❌ Dashboard status failed: " + t);
             }
@@ -145,9 +150,11 @@ public final class DashboardQueue {
         return new JSONObject().put("ok", ok).put("message", message).put("data", data == null ? new JSONObject() : data);
     }
 
-    private static void publishStatus() throws Exception {
+    private static void publishStatus(JDA jda) throws Exception {
+        Guild amora = jda.getGuildById(GUILD_ID);
+        Role pingRole = amora == null ? null : MusicService.radioRole(amora);
         JSONObject status = new JSONObject()
-                .put("version", 2)  // 2: song add / playlist import, event edit / party, shop publish, lounge settings
+                .put("version", 3)  // 3: AMORA Radio: website votes / listens / notify, music ping role, song rename
                 .put("heartbeat_ms", System.currentTimeMillis())
                 .put("started_ms", STARTED_AT)
                 .put("guild_id", GUILD_ID)
@@ -159,6 +166,7 @@ public final class DashboardQueue {
                 .put("lounge_channel_id", envOr("LOUNGE_CHANNEL_ID", ""))
                 .put("shop_forum_configured", !envOr("SHOP_FORUM_CHANNEL_ID", "").isEmpty())
                 .put("default_lounge_quotes", new JSONArray(LoungeManager.QUOTES))
+                .put("music_ping_role_id", pingRole == null ? "" : pingRole.getId())
                 .put("default_status_messages", new JSONArray(StatusRotator.STATUSES));
         Connection conn = DatabaseManager.getInstance().ensureConnected();
         if (conn == null) return;
@@ -202,6 +210,19 @@ public final class DashboardQueue {
         String value = text(p, key, 500, false);
         if (!value.isEmpty() && !value.startsWith("https://")) throw new UserError("Image links must start with https://.");
         return value.isEmpty() ? null : value;
+    }
+
+    /** The website member who acted (dashboard_queue.user_id). */
+    private static String actor(Job job) {
+        String id = job.userId() == null ? "" : job.userId().trim();
+        if (!SNOWFLAKE.matcher(id).matches()) throw new UserError("The website didn't say who you are. Log in again and retry.");
+        return id;
+    }
+
+    private static String featureKey(JSONObject p) {
+        String key = text(p, "feature_key", 40, true);
+        if (!FEATURE_KEY.matcher(key).matches()) throw new UserError("That isn't a Song of the Day drop.");
+        return key;
     }
 
     /** Drops a secret (the shop delivery link) from a queued row's stored parameters once it has been read. */
@@ -473,6 +494,70 @@ public final class DashboardQueue {
                         .orElseThrow(() -> new UserError("AM0RA's chat module isn't running."));
                 chat.spawnRandomLoungeGame(channel);
                 return result(true, "Started a lounge game in #" + channel.getName() + ".", null);
+            }
+            case "amora_song_vote": {
+                String userId = actor(job);
+                String key = featureKey(p);
+                int vote = number(p, "vote", -1, 2, "Vote");
+                if (vote != MusicRepository.VOTE_FIRE && vote != MusicRepository.VOTE_LIKE && vote != MusicRepository.VOTE_MEH) {
+                    throw new UserError("Vote must be 2 (loved it), 1 (liked it) or -1 (not for me).");
+                }
+                MusicService.VoteResult voted = MusicService.vote(jda, key, userId, vote);
+                if (voted.error() != null) throw new UserError(voted.error().trim());
+                MusicRepository.Tally t = voted.tally();
+                return result(true, voted.message(), new JSONObject().put("vote", vote)
+                        .put("tally", new JSONObject().put("fire", t.fire()).put("like", t.like()).put("meh", t.meh())));
+            }
+            case "amora_song_listen": {
+                String userId = actor(job);
+                MusicService.ListenResult listened = MusicService.listen(guild, featureKey(p), userId);
+                if (listened.error() != null) throw new UserError(listened.error().trim());
+                JSONObject data = new JSONObject().put("already", listened.already());
+                if (!listened.already()) data.put("streak", listened.streak()).put("best", listened.best()).put("sparks", listened.sparks());
+                return result(true, listened.message(), data);
+            }
+            case "amora_song_notify": {
+                String userId = actor(job);
+                if (!(p.opt("on") instanceof Boolean on)) throw new UserError("Choose on or off.");
+                MusicService.NotifyResult changed = MusicService.setRadioClub(guild, userId, on);
+                if (changed.error() != null) throw new UserError(changed.error());
+                return result(true, changed.message(), new JSONObject().put("on", changed.on()));
+            }
+            case "amora_music_role_create": {
+                MusicService.PingRole ping;
+                try {
+                    ping = MusicService.ensureRadioRole(guild);
+                } catch (PermissionException e) {
+                    throw new UserError("AM0RA needs the Manage Roles permission to create the role.");
+                } catch (ErrorResponseException e) {
+                    throw new UserError("Discord refused to create the role: " + e.getMeaning());
+                }
+                String name = ping.role().getName();
+                if (ping.created()) {
+                    CommandListener.sendAuditLog(guild, "Radio Club Role Created", ping.role().getAsMention()
+                            + " was created for Song of the Day pings by " + by(job) + ".", MusicService.PINK);
+                }
+                return result(true, ping.created() ? "Created the " + name + " role. Members can turn pings on with 🔔 Notify me."
+                                : "The " + name + " role already exists.",
+                        new JSONObject().put("role_id", ping.role().getId()).put("created", ping.created()));
+            }
+            case "amora_song_rename": {
+                JSONArray songs = p.optJSONArray("songs");
+                if (songs == null || songs.length() == 0 || songs.length() > 200) throw new UserError("Send between 1 and 200 songs.");
+                List<MusicRepository.Rename> renames = new ArrayList<>();
+                for (int i = 0; i < songs.length(); i++) {
+                    JSONObject s = songs.optJSONObject(i);
+                    if (s == null) throw new UserError("Song " + (i + 1) + " in the list is damaged.");
+                    int songId = number(s, "song_id", 1, Integer.MAX_VALUE, "Song id");
+                    String title = text(s, "title", 200, false);
+                    String artist = text(s, "artist", 200, false);
+                    renames.add(new MusicRepository.Rename(songId, title.isEmpty() ? null : title, artist.isEmpty() ? null : artist));
+                }
+                int updated = MusicRepository.get().renameSongs(renames);
+                if (updated == 0) throw new UserError("Nothing was saved. Those songs may have been deleted; reload and try again.");
+                CommandListener.sendAuditLog(guild, "Song Names Edited", updated + " song name(s) edited by " + by(job) + ".", MusicService.PINK);
+                return result(true, "Saved " + updated + " song name(s)." + (updated < renames.size()
+                        ? " " + (renames.size() - updated) + " weren't found." : ""), new JSONObject().put("updated", updated));
             }
             default:
                 throw new UserError("Unknown action " + job.action() + ".");
