@@ -9,9 +9,11 @@ import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.regex.Pattern;
 
 import net.dv8tion.jda.api.JDA;
@@ -154,7 +156,7 @@ public final class DashboardQueue {
         Guild amora = jda.getGuildById(GUILD_ID);
         Role pingRole = amora == null ? null : MusicService.radioRole(amora);
         JSONObject status = new JSONObject()
-                .put("version", 3)  // 3: AMORA Radio: website votes / listens / notify, music ping role, song rename
+                .put("version", 4)  // 3: AMORA Radio (website votes / listens / notify, music ping role, song rename); 4: sellers' commissions switch
                 .put("heartbeat_ms", System.currentTimeMillis())
                 .put("started_ms", STARTED_AT)
                 .put("guild_id", GUILD_ID)
@@ -522,6 +524,26 @@ public final class DashboardQueue {
                 MusicService.NotifyResult changed = MusicService.setRadioClub(guild, userId, on);
                 if (changed.error() != null) throw new UserError(changed.error());
                 return result(true, changed.message(), new JSONObject().put("on", changed.on()));
+            }
+            case "amora_shop_commissions": {
+                // a seller's own switch on their shop page: the same as /commission (CommissionStudio)
+                String userId = actor(job);
+                if (!(p.opt("on") instanceof Boolean on)) throw new UserError("Choose on or off.");
+                if (DatabaseManager.getInstance().getCreatorShopThread(userId) == null) {
+                    throw new UserError("Only sellers with a shop can switch commissions.");
+                }
+                User seller = jda.retrieveUserById(userId).complete();
+                CommissionStudio.Outcome outcome;
+                try {
+                    outcome = CommissionStudio.set(guild, seller, on).get(8, TimeUnit.SECONDS);  // the website waits 10 s
+                } catch (TimeoutException e) {
+                    return result(true, on ? "Commissions open! Your Commission Studio thread is still being made in Discord."
+                            : "Commissions closed.", new JSONObject().put("on", on));
+                } catch (ExecutionException e) {
+                    throw new UserError("Your commissions are " + (on ? "on" : "off")
+                            + ", but AM0RA couldn't update your Commission Studio thread. Try /commission in Discord.");
+                }
+                return result(true, outcome.web(), new JSONObject().put("on", on));
             }
             case "amora_music_role_create": {
                 MusicService.PingRole ping;
