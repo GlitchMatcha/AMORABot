@@ -474,10 +474,18 @@ public final class MusicService {
         return new NotifyResult(null, want ? "You'll get a ping when a new song drops." : "No more pings from AMORA Radio.", want);
     }
 
-    /** Returns the Radio Club role, creating it (mentionable, pink, no permissions) the first time. Blocking. */
+    /** Returns the Radio Club role: the one AM0RA remembers, else a "Radio Club" role staff already made (and decorated)
+     *  in the server, else a new one (mentionable, pink, no permissions). Blocking. */
     static synchronized PingRole ensureRadioRole(Guild guild) {
         Role existing = radioRole(guild);
         if (existing != null) return new PingRole(existing, false);
+        Role made = guild.getRoles().stream()
+                .filter(r -> !r.isManaged() && r.getName().toLowerCase(java.util.Locale.ROOT).contains("radio club"))
+                .findFirst().orElse(null);
+        if (made != null) {
+            db().setBotState(PING_ROLE_STATE, made.getId());
+            return new PingRole(made, false);
+        }
         Role role = guild.createRole().setName(PING_ROLE_NAME).setColor(PINK).setMentionable(true).setPermissions(0L)
                 .reason("AMORA Radio ping role").complete();
         db().setBotState(PING_ROLE_STATE, role.getId());
