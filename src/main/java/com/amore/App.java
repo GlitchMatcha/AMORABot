@@ -57,7 +57,7 @@ public class App {
                     Commands.slash("syncschedule", "HR: Scan a manually posted schedule message and set up daily reminders")
                         .addOption(OptionType.STRING, "message_id", "The ID of the message containing the schedule", true),
                     Commands.slash("taskbank", "Director Only: Add a new task to the randomized monthly pool")
-                        .addOption(OptionType.STRING, "rank", "Which rank? (Flare, Spark, Neon, Pulse, Prism, Supernova)", true),
+                        .addOption(OptionType.STRING, "rank", "Which rank? (Spark, Neon, Pulse, Prism, Supernova)", true),
                     Commands.slash("toggleapps", "HR Only: Open or close Official Member applications"),
                     Commands.slash("amorahub", "Admin: Spawn the interactive AMORA Member Dashboard"),
                     Commands.slash("help", "Displays a list of all available AMORA commands and how to use them!"),

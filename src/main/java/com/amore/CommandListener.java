@@ -169,13 +169,18 @@ public class CommandListener extends ListenerAdapter {
     // Shared with the web dashboard queue (DashboardQueue): same panels, sweeps and age-verification steps
     // ---------------------------------------------------------------------------------------------
 
+    /** The ranks that get a monthly task (the 1st-of-the-month drop, /forcesweep tasks, /taskbank). Five since
+     *  2026-11-28: Flare was dropped and Spark is the beginner rank. */
+    static final List<String> TASK_RANKS = Arrays.asList("Spark", "Neon", "Pulse", "Prism", "Supernova");
+    /** Who counts as an official performer: the task ranks, plus the old Flare role until staff have moved everyone
+     *  who still has it to their new rank (then drop "Flare" here). */
     static final List<String> OFFICIAL_RANKS = Arrays.asList("Flare", "Spark", "Neon", "Pulse", "Prism", "Supernova");
 
     /** /forcesweep tasks: one random task_bank task per rank channel, marked [TEST DROP]. Returns channels posted to. */
     static int dropTestTasks(JDA jda) {
         DatabaseManager db = DatabaseManager.getInstance();
         int droppedCount = 0;
-        for (String rank : OFFICIAL_RANKS) {
+        for (String rank : TASK_RANKS) {
             String randomTask = db.getRandomTaskForRank(rank);
             if (randomTask != null) {
                 String channelEnvName = rank.toUpperCase() + "_CHANNEL_ID";
@@ -627,7 +632,7 @@ public class CommandListener extends ListenerAdapter {
         if (member == null) return false;
         if (member.hasPermission(Permission.ADMINISTRATOR)) return true;
 
-        List<String> officialRanks = Arrays.asList("Flare", "Spark", "Neon", "Pulse", "Prism", "Supernova");
+        List<String> officialRanks = OFFICIAL_RANKS;
 
         return member.getRoles().stream().anyMatch(role -> {
             String id = role.getId();
@@ -1894,7 +1899,7 @@ public class CommandListener extends ListenerAdapter {
             String rank = event.getOption("rank").getAsString();
             
             net.dv8tion.jda.api.interactions.components.text.TextInput taskContent = net.dv8tion.jda.api.interactions.components.text.TextInput.create("task_content", "Paste the full Task Format here:", net.dv8tion.jda.api.interactions.components.text.TextInputStyle.PARAGRAPH)
-                .setPlaceholder("e.g. # ⋱ ଘ FLARE TASK ഒ ⋰\nHello Flare lovelies...")
+                .setPlaceholder("e.g. # ⋱ ଘ SPARK TASK ഒ ⋰\nHello Spark lovelies...")
                 .setRequired(true)
                 .build();
                 

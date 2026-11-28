@@ -29,7 +29,7 @@ public class ActivityMonitor {
                 DatabaseManager db = DatabaseManager.getInstance();
                 
                 TextChannel taskChannel = TASK_CHANNEL_ID != null ? jda.getTextChannelById(TASK_CHANNEL_ID) : null;
-                List<String> officialRanks = Arrays.asList("Flare", "Spark", "Neon", "Pulse", "Prism", "Supernova");
+                List<String> officialRanks = CommandListener.OFFICIAL_RANKS;
 
                 if (now.getDayOfMonth() == 1) {
                     
@@ -37,7 +37,7 @@ public class ActivityMonitor {
                     if (!currentTaskKey.equals(db.getBotState("last_task_drop"))) {
                         db.setBotState("last_task_drop", currentTaskKey);
                         
-                        List<String> ranks = Arrays.asList("Flare", "Spark", "Neon", "Pulse", "Prism", "Supernova");
+                        List<String> ranks = CommandListener.TASK_RANKS;
                         
                         for (String rank : ranks) {
                             String randomTask = db.getRandomTaskForRank(rank);

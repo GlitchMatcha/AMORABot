@@ -57,7 +57,7 @@ public final class MusicService {
     static final String STREAK_ELITE_ROLE_ID = env("MUSIC_STREAK_ELITE_ROLE_ID");
     static final int POST_HOUR_UTC = parseHour(System.getenv("DAILY_SONG_POST_HOUR_UTC"));
     /** The public website (its {@code /music} page votes and marks listens too); no trailing slash. */
-    static final String SITE_URL = (env("AMORA_SITE_URL") == null ? "https://169-58-194-138.sslip.io" : env("AMORA_SITE_URL"))
+    static final String SITE_URL = (env("AMORA_SITE_URL") == null ? "https://amoragroup.me" : env("AMORA_SITE_URL"))
             .replaceAll("/+$", "");
     /** bot_state key holding the id of the opt-in "📻 Radio Club" ping role. */
     static final String PING_ROLE_STATE = "music_ping_role";
